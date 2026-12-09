@@ -44,7 +44,13 @@
     aspectTouched: false,
     pollTimer: null,
     pollJobId: null,
+    ps: {
+      mode: 'image',
+      selected: { scenario: 'social', style: ['cinematic'], aspect: '9:16', duration: '10', camera: [], light: null },
+    },
   };
+
+  var PRESETS = window.REZHISSER_PRESETS || null;
 
   function $(id) {
     return document.getElementById(id);
@@ -176,6 +182,8 @@
       .then(function () {
         renderModeBadge();
         renderModels();
+        renderPromptModels();
+        syncChipsFromForm();
       })
       .catch(function (error) {
         $('global-error-text').textContent = 'Не удалось загрузить настройки. ' + error.message;
@@ -320,7 +328,7 @@
   function readBrief() {
     var form = $('brief-form');
     var data = new FormData(form);
-    return {
+    var brief = {
       product: String(data.get('product') || ''),
       offer: String(data.get('offer') || ''),
       audience: String(data.get('audience') || ''),
@@ -333,6 +341,12 @@
       cta: String(data.get('cta') || ''),
       notes: String(data.get('notes') || ''),
     };
+    var composed = composedPrompt();
+    if (composed && $('f-description').value.trim()) {
+      brief.description = composed.prompt;
+      brief.negative = composed.negative;
+    }
+    return brief;
   }
 
   function fillExample() {
@@ -350,6 +364,7 @@
     var dur = document.querySelector('input[name="duration"][value="10"]');
     if (dur) dur.checked = true;
     $('f-product').setAttribute('aria-invalid', 'false');
+    syncChipsFromForm();
     markStale();
     $('f-product').focus();
   }
@@ -452,9 +467,9 @@
     event.preventDefault();
     var brief = readBrief();
     showError($('form-error'), '');
-    if (!brief.product.trim()) {
+    if (!brief.product.trim() && !brief.description) {
       $('f-product').setAttribute('aria-invalid', 'true');
-      showError($('form-error'), 'Укажите, что рекламируем.');
+      showError($('form-error'), 'Опишите видео или укажите, что рекламируем.');
       $('f-product').focus();
       return;
     }
@@ -468,7 +483,7 @@
 
     api('/api/director/plan', {
       method: 'POST',
-      body: { brief: brief, tier: currentTier(), modelId: $('f-model').value, hasImage: Boolean(state.image) },
+      body: { brief: brief, tier: currentTier(), modelId: $('f-model').value, hasImage: Boolean(state.image) && state.ps.mode === 'image' },
     })
       .then(function (res) {
         if (!res.ok) {
@@ -627,7 +642,7 @@
 
   function jobRequestBody(extra) {
     var body = { brief: state.plan.brief, modelId: state.selection.model.id, tier: state.selection.model.paid ? 'paid' : 'demo' };
-    if (state.image) body.image = state.image.dataUrl;
+    if (state.image && state.ps.mode === 'image') body.image = state.image.dataUrl;
     Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
     return body;
   }
@@ -1010,6 +1025,237 @@
       });
   }
 
+  /* ---------------- Prompt studio (чипсы, шаблоны, бейджи) ---------------- */
+
+  function badgeNode(key) {
+    if (!key || !PRESETS || !PRESETS.BADGES[key]) return null;
+    return el('span', { className: 'ps-badge ps-badge-' + key, text: PRESETS.BADGES[key] });
+  }
+
+  function isSelected(group, chipId) {
+    var value = state.ps.selected[group.id];
+    return group.multi ? (value || []).indexOf(chipId) !== -1 : value === chipId;
+  }
+
+  function composedPrompt() {
+    if (!PRESETS) return null;
+    return PRESETS.compose(state.ps.selected, { mode: state.ps.mode, text: $('f-description').value });
+  }
+
+  function renderModes() {
+    var box = $('ps-modes');
+    clear(box);
+    PRESETS.MODES.forEach(function (mode) {
+      var active = state.ps.mode === mode.id;
+      box.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'ps-mode' + (active ? ' is-active' : ''),
+          role: 'radio',
+          'aria-checked': active ? 'true' : 'false',
+          dataset: { mode: mode.id },
+          text: mode.label,
+          onclick: function () { setMode(mode.id); },
+        }),
+      );
+      if (active) $('ps-mode-hint').textContent = mode.hint;
+    });
+    show($('ps-upload'), state.ps.mode === 'image');
+  }
+
+  function setMode(mode) {
+    state.ps.mode = mode;
+    renderModes();
+    renderFinalPrompt();
+    markStale();
+  }
+
+  function renderGroups() {
+    var box = $('ps-groups');
+    clear(box);
+    PRESETS.GROUPS.forEach(function (group) {
+      var chips = el('div', { className: 'ps-chips', role: 'group', 'aria-label': group.title });
+      group.chips.forEach(function (chip) {
+        var on = isSelected(group, chip.id);
+        chips.appendChild(
+          el('button', {
+            type: 'button',
+            className: 'ps-chip' + (on ? ' is-active' : ''),
+            'aria-pressed': on ? 'true' : 'false',
+            dataset: { group: group.id, chip: chip.id },
+            onclick: function () { toggleChip(group.id, chip.id); },
+          }, [el('span', { text: chip.label }), badgeNode(chip.badge)]),
+        );
+      });
+      var title = group.title + (group.multi ? ' · можно несколько' + (group.max ? ' (до ' + group.max + ')' : '') : '');
+      box.appendChild(el('div', { className: 'ps-group', dataset: { group: group.id } }, [el('h3', { className: 'ps-title', text: title }), chips]));
+    });
+  }
+
+  function toggleChip(groupId, chipId) {
+    var group = PRESETS.findGroup(groupId);
+    var sel = state.ps.selected;
+    if (group.multi) {
+      var list = (sel[groupId] || []).slice();
+      var at = list.indexOf(chipId);
+      if (at !== -1) list.splice(at, 1);
+      else {
+        list.push(chipId);
+        if (group.max && list.length > group.max) list.shift();
+      }
+      sel[groupId] = list;
+    } else {
+      // Формат и длительность всегда выбраны; остальное можно снять повторным кликом.
+      sel[groupId] = sel[groupId] === chipId && !group.field ? null : chipId;
+    }
+    if (group.field) syncFormFromChip(group.field, sel[groupId]);
+    renderGroups();
+    if (groupId === 'scenario') renderTemplates();
+    renderFinalPrompt();
+    markStale();
+  }
+
+  function syncFormFromChip(field, value) {
+    if (field === 'aspect' && value) {
+      $('f-aspect').value = value;
+      state.aspectTouched = true;
+    }
+    if (field === 'duration' && value) {
+      var radio = document.querySelector('input[name="duration"][value="' + value + '"]');
+      if (radio) radio.checked = true;
+    }
+  }
+
+  function syncChipsFromForm() {
+    if (!PRESETS) return;
+    var aspect = $('f-aspect').value;
+    var duration = document.querySelector('input[name="duration"]:checked');
+    var sel = state.ps.selected;
+    var changed = false;
+    if (aspect && sel.aspect !== aspect) { sel.aspect = aspect; changed = true; }
+    if (duration && sel.duration !== duration.value) {
+      var known = PRESETS.findGroup('duration').chips.some(function (c) { return c.id === duration.value; });
+      sel.duration = known ? duration.value : null;
+      changed = true;
+    }
+    if (changed) {
+      renderGroups();
+      renderFinalPrompt();
+    }
+  }
+
+  function renderTemplates() {
+    var box = $('ps-templates');
+    clear(box);
+    var scenario = state.ps.selected.scenario;
+    var group = PRESETS.findGroup('scenario');
+    var chip = group.chips.find(function (c) { return c.id === scenario; });
+    $('ps-templates-title').textContent = 'Готовые шаблоны' + (chip ? ' · ' + chip.label : ' · выберите сценарий');
+    if (!scenario) return;
+    PRESETS.templatesFor(scenario).forEach(function (tpl) {
+      box.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'ps-template',
+          dataset: { template: tpl.id },
+          onclick: function () { applyTemplate(tpl); },
+        }, [
+          el('span', { className: 'ps-template-head' }, [el('strong', { text: tpl.title }), badgeNode(tpl.badge)]),
+          el('span', { className: 'ps-template-preview', text: tpl.preview }),
+          el('span', { className: 'ps-template-body', text: tpl.body }),
+        ]),
+      );
+    });
+  }
+
+  function applyTemplate(tpl) {
+    var sel = state.ps.selected;
+    sel.scenario = tpl.scenario;
+    Object.keys(tpl.chips).forEach(function (groupId) {
+      var value = tpl.chips[groupId];
+      sel[groupId] = Array.isArray(value) ? value.slice() : value;
+      var group = PRESETS.findGroup(groupId);
+      if (group && group.field) syncFormFromChip(group.field, sel[groupId]);
+    });
+    $('f-description').value = tpl.body;
+    if (!$('f-product').value.trim()) $('f-product').value = tpl.title;
+    renderGroups();
+    renderTemplates();
+    renderFinalPrompt();
+    markStale();
+    $('f-description').focus();
+  }
+
+  function renderPromptModels() {
+    if (!PRESETS) return;
+    var box = $('ps-models');
+    clear(box);
+    var models = state.config ? state.config.models : [];
+    PRESETS.modelAvailability(models).forEach(function (brand) {
+      box.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'ps-chip ps-model' + (brand.available ? '' : ' is-soon'),
+          disabled: !brand.available,
+          dataset: { model: brand.id },
+          title: brand.available ? 'Выбрать эту модель' : 'Модель ещё не подключена на сервере',
+          onclick: function () { pickBrandModel(brand); },
+        }, [
+          el('span', { text: brand.label }),
+          badgeNode(brand.available ? 'available' : 'soon'),
+          brand.available ? badgeNode(brand.badge) : null,
+        ]),
+      );
+    });
+  }
+
+  function pickBrandModel(brand) {
+    if (!brand.available) return;
+    var paidRadio = $('tier-paid');
+    if (paidRadio.disabled) {
+      showError($('form-error'), 'Модель «' + brand.label + '» настроена, но платная генерация закрыта: войдите в бету.');
+      return;
+    }
+    paidRadio.checked = true;
+    renderModels();
+    $('f-model').value = brand.profileId;
+    showError($('form-error'), '');
+    markStale();
+  }
+
+  function renderFinalPrompt() {
+    var composed = composedPrompt();
+    $('ps-final').textContent = composed ? composed.full : '';
+  }
+
+  function copyFinalPrompt() {
+    var composed = composedPrompt();
+    var button = $('ps-copy');
+    var done = function (ok) {
+      button.textContent = ok ? 'Скопировано ✓' : 'Выделите текст и скопируйте вручную';
+      setTimeout(function () { button.textContent = 'Скопировать'; }, 2500);
+    };
+    if (composed && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(composed.full).then(function () { done(true); }, function () { done(false); });
+    } else {
+      done(false);
+    }
+  }
+
+  function initPromptStudio() {
+    if (!PRESETS) {
+      show($('ps-studio'), false);
+      return;
+    }
+    renderModes();
+    renderGroups();
+    renderTemplates();
+    renderPromptModels();
+    renderFinalPrompt();
+    $('f-description').addEventListener('input', renderFinalPrompt);
+    $('ps-copy').addEventListener('click', copyFinalPrompt);
+  }
+
   /* ---------------- Wiring ---------------- */
 
   function init() {
@@ -1029,6 +1275,7 @@
         var platform = state.config.options.platforms.find(function (p) { return p.value === event.target.value; });
         if (platform) $('f-aspect').value = platform.aspect;
       }
+      if (event.target.id === 'f-aspect' || event.target.id === 'f-platform' || event.target.name === 'duration') syncChipsFromForm();
     });
     $('example-btn').addEventListener('click', fillExample);
     $('f-image').addEventListener('change', onImageChange);
@@ -1050,6 +1297,7 @@
       show($('job-current'), false);
       stopPolling();
     });
+    initPromptStudio();
     renderHistory();
     loadConfig();
   }

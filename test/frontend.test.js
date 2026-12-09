@@ -67,7 +67,7 @@ test('public assets contain no unsafe HTML sinks, eval or third-party origins', 
   for (const sink of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function', 'setTimeout("', "setTimeout('"]) {
     assert.ok(!jsCode.includes(sink), `app.js must not use ${sink}`);
   }
-  assert.doesNotMatch(html, /<script(?![^>]*\ssrc="\/assets\/app\.js")/i, 'no inline scripts');
+  assert.doesNotMatch(html, /<script(?![^>]*\ssrc="\/assets\/(app|prompt-presets)\.js")/i, 'no inline scripts');
   assert.doesNotMatch(html, /\son[a-z]+=/i, 'no inline event handlers');
   assert.doesNotMatch(html, /\sstyle=/i, 'no inline styles (CSP)');
   assert.doesNotMatch(html, /<style/i);

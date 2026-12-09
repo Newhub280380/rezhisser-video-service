@@ -32,7 +32,7 @@ const PLATFORMS = {
 };
 
 const ASPECTS = ['9:16', '16:9', '1:1', '4:5'];
-const DURATIONS = [5, 10, 15, 30];
+const DURATIONS = [5, 8, 10, 15, 30];
 
 const MOODS = {
   premium: {
@@ -156,12 +156,16 @@ const BEATS = [
 
 const BEATS_BY_DURATION = {
   5: ['hook', 'cta'],
+  8: ['hook', 'hero', 'cta'],
   10: ['hook', 'hero', 'cta'],
   15: ['hook', 'desire', 'hero', 'cta'],
   30: ['hook', 'desire', 'hero', 'benefit', 'proof', 'cta'],
 };
 
 const LIMITS = { product: 120, audience: 200, offer: 200, cta: 60, notes: 300 };
+// Optional prompt-studio fields (chips + templates on the main screen). They
+// are only added to the brief when filled, so classic briefs keep their hash.
+const PROMPT_LIMITS = { description: 1800, negative: 400 };
 
 class BriefError extends Error {
   constructor(code, field, message) {
@@ -203,8 +207,24 @@ function validateBrief(input) {
     }
     brief[field] = text;
   }
+  for (const [field, max] of Object.entries(PROMPT_LIMITS)) {
+    const raw = input[field];
+    if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+      throw new BriefError('invalid_brief', field, `Поле «${field}» должно быть строкой.`);
+    }
+    const text = cleanText(raw);
+    if (text.length > max) {
+      throw new BriefError('field_too_long', field, `Поле «${field}» длиннее ${max} символов.`);
+    }
+    if (text) brief[field] = text;
+  }
+  if (!brief.product && brief.description) {
+    // «Описание видео» без продукта: короткое название берём из описания.
+    const words = brief.description.replace(/^Формат:[^.]*\.\s*/, '').slice(0, LIMITS.product);
+    brief.product = words.length < brief.description.length ? words.replace(/\s+\S*$/, '') || words : words;
+  }
   if (!brief.product) {
-    throw new BriefError('product_required', 'product', 'Укажите, что рекламируем.');
+    throw new BriefError('product_required', 'product', 'Укажите, что рекламируем, или заполните «Описание видео».');
   }
   brief.goal = pickEnum(input.goal, GOALS, 'goal', 'awareness');
   brief.platform = pickEnum(input.platform, PLATFORMS, 'platform', 'reels');
@@ -275,6 +295,11 @@ function splitTimeline(duration, count) {
 }
 
 function buildPrompt(brief, mood) {
+  if (brief.description) {
+    // Prompt studio: the user's assembled prompt goes to the model as is.
+    const aspect = brief.description.includes(brief.aspect) ? '' : ` Aspect ratio ${brief.aspect}.`;
+    return (brief.description + aspect).slice(0, 2000);
+  }
   const goal = GOALS[brief.goal];
   const parts = [
     `Advertising video for "${brief.product}"`,
@@ -358,7 +383,7 @@ function createPlan(inputBrief, { hasImage = false } = {}) {
     },
     shots,
     modelPrompt: buildPrompt(brief, mood),
-    negativePrompt: 'blurry, low quality, distorted text, watermark, deformed hands, extra fingers, warped logo',
+    negativePrompt: brief.negative || 'blurry, low quality, distorted text, watermark, deformed hands, extra fingers, warped logo',
     tags: planTags(brief, mood, hasImage),
     notes: [
       'Текст на экране и логотип лучше накладывать при монтаже: видеомодели часто искажают буквы.',
@@ -393,7 +418,7 @@ function briefOptions() {
     voices: map(VOICES),
     aspects: ASPECTS,
     durations: DURATIONS,
-    limits: LIMITS,
+    limits: { ...LIMITS, ...PROMPT_LIMITS },
   };
 }
 
