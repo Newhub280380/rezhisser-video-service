@@ -8,6 +8,7 @@
   <title>Режиссёр — рекламный ролик из брифа</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/prompt-presets.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -57,12 +58,64 @@
         </div>
 
         <form id="brief-form" novalidate>
+          <fieldset class="ps" id="ps-studio">
+            <legend>Видео из фото или текста</legend>
+            <div class="ps-modes" id="ps-modes" role="radiogroup" aria-label="Режим"></div>
+            <p class="hint" id="ps-mode-hint"></p>
+          </fieldset>
+
+          <fieldset id="ps-upload">
+            <legend>Фото <span class="optional">JPG, PNG или WEBP</span></legend>
+            <div class="upload">
+              <label class="upload-drop" for="f-image">
+                <span class="upload-title">Добавить фото</span>
+                <span class="hint" id="f-image-hint">PNG, JPEG или WebP. С фото режиссёр выберет модель «фото → видео». Фото уменьшается в браузере перед отправкой.</span>
+              </label>
+              <input id="f-image" name="image" type="file" accept="image/png,image/jpeg,image/webp" class="visually-hidden" aria-describedby="f-image-hint">
+              <figure class="upload-preview" id="image-preview" hidden>
+                <img id="image-preview-img" alt="Загруженное фото">
+                <figcaption>
+                  <span id="image-preview-meta"></span>
+                  <button type="button" class="btn btn-link" id="image-remove">Убрать фото</button>
+                </figcaption>
+              </figure>
+            </div>
+          </fieldset>
+
+          <fieldset class="ps">
+            <legend>Описание видео</legend>
+            <div class="field">
+              <label for="f-description">Что происходит в кадре</label>
+              <textarea id="f-description" rows="4" maxlength="1500" placeholder="Например: девушка в красном пальто идёт по осеннему парку и улыбается. Или выберите готовый шаблон ниже." aria-describedby="f-description-hint"></textarea>
+              <p class="hint" id="f-description-hint">Пишите простыми словами. Чипсы ниже сами добавят формат, камеру, стиль, свет и защиту от искажений.</p>
+            </div>
+            <div class="ps-groups" id="ps-groups"></div>
+            <section class="ps-templates-wrap" aria-labelledby="ps-templates-title">
+              <h3 class="ps-title" id="ps-templates-title">Готовые шаблоны</h3>
+              <p class="hint">Нажмите на шаблон — текст подставится в описание, чипсы выставятся сами.</p>
+              <div class="ps-templates" id="ps-templates"></div>
+            </section>
+            <section aria-labelledby="ps-models-title">
+              <h3 class="ps-title" id="ps-models-title">Видеомодели</h3>
+              <div class="ps-chips" id="ps-models"></div>
+              <p class="hint" id="ps-models-hint">«Доступна» — модель настроена на сервере. «Скоро» — ещё не подключена.</p>
+            </section>
+            <div class="ps-final">
+              <div class="panel-head">
+                <h3 class="ps-title">Итоговый промт</h3>
+                <button type="button" class="btn btn-small" id="ps-copy">Скопировать</button>
+              </div>
+              <pre id="ps-final" aria-live="polite"></pre>
+              <p class="hint">Этот промт уйдёт в генерацию, если описание видео заполнено.</p>
+            </div>
+          </fieldset>
+
           <fieldset>
             <legend>Продукт</legend>
             <div class="field">
-              <label for="f-product">Что рекламируем <span class="req" aria-hidden="true">*</span></label>
-              <input id="f-product" name="product" type="text" required maxlength="120" autocomplete="off" placeholder="Например: холодный кофе «Утро» в банке" aria-describedby="f-product-hint">
-              <p class="hint" id="f-product-hint">Название и суть — одной фразой.</p>
+              <label for="f-product">Что рекламируем</label>
+              <input id="f-product" name="product" type="text" maxlength="120" autocomplete="off" placeholder="Например: холодный кофе «Утро» в банке" aria-describedby="f-product-hint">
+              <p class="hint" id="f-product-hint">Название и суть — одной фразой. Можно не заполнять, если есть описание видео.</p>
             </div>
             <div class="field">
               <label for="f-offer">Главная выгода или оффер</label>
@@ -116,23 +169,6 @@
             </div>
           </fieldset>
 
-          <fieldset>
-            <legend>Фото продукта <span class="optional">необязательно</span></legend>
-            <div class="upload">
-              <label class="upload-drop" for="f-image">
-                <span class="upload-title">Добавить фото</span>
-                <span class="hint" id="f-image-hint">PNG, JPEG или WebP. С фото режиссёр выберет модель «фото → видео». Фото уменьшается в браузере перед отправкой.</span>
-              </label>
-              <input id="f-image" name="image" type="file" accept="image/png,image/jpeg,image/webp" class="visually-hidden" aria-describedby="f-image-hint">
-              <figure class="upload-preview" id="image-preview" hidden>
-                <img id="image-preview-img" alt="Загруженное фото продукта">
-                <figcaption>
-                  <span id="image-preview-meta"></span>
-                  <button type="button" class="btn btn-link" id="image-remove">Убрать фото</button>
-                </figcaption>
-              </figure>
-            </div>
-          </fieldset>
 
           <fieldset>
             <legend>Режим и модель</legend>

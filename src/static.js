@@ -12,6 +12,7 @@ const ROUTES = {
   '/film': { file: 'film.html', type: 'text/html; charset=utf-8' },
   '/assets/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
   '/assets/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/assets/prompt-presets.js': { file: 'prompt-presets.js', type: 'text/javascript; charset=utf-8' },
   '/assets/studio.css': { file: 'studio.css', type: 'text/css; charset=utf-8' },
   '/assets/studio.js': { file: 'studio.js', type: 'text/javascript; charset=utf-8' },
   '/assets/automation.css': { file: 'automation.css', type: 'text/css; charset=utf-8' },
