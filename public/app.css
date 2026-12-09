@@ -453,3 +453,9 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .tp-select { margin-top: 0.9rem; width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; }
 .tp-select:hover { background: var(--accent-ink); border-color: var(--accent-ink); }
 @media (prefers-reduced-motion: reduce) { .tp-modal { transition: none; transform: none; } }
+
+/* Два слота фото и затемнение того, что выбранная модель не поддерживает. */
+.upload-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+.upload-slot-title { margin: 0; font-size: 0.95rem; }
+.required-mark { font-size: 0.78rem; font-weight: 600; color: var(--accent); margin-left: 0.3rem; }
+.is-unsupported { opacity: 0.4; pointer-events: none; }

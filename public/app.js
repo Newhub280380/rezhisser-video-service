@@ -38,6 +38,8 @@
     plan: null,
     selection: null,
     image: null,
+    image2: null,
+    chips: null,
     quote: null,
     idempotencyKey: null,
     stale: false,
@@ -184,6 +186,7 @@
         renderModels();
         renderPromptModels();
         syncChipsFromForm();
+        applyCapabilities();
       })
       .catch(function (error) {
         $('global-error-text').textContent = 'Не удалось загрузить настройки. ' + error.message;
@@ -346,7 +349,55 @@
       brief.description = composed.prompt;
       brief.negative = composed.negative;
     }
+    // Чипсы ещё и отдельными полями: сервер превращает их в нативные
+    // параметры модели (camera_control, суффикс стиля/света).
+    var chips = PRESETS ? PRESETS.structuredChips(state.ps.selected, currentCapabilities()) : {};
+    brief.cameraChip = chips.cameraChip || null;
+    brief.styleChips = chips.styleChips || [];
+    brief.lightChip = chips.lightChip || null;
     return brief;
+  }
+
+  // Отделяет структурированные чипсы от текстовых полей брифа.
+  function splitChips(brief) {
+    var chips = { cameraChip: brief.cameraChip, styleChips: brief.styleChips, lightChip: brief.lightChip };
+    delete brief.cameraChip;
+    delete brief.styleChips;
+    delete brief.lightChip;
+    return chips;
+  }
+
+  /* ---------------- Model capabilities ---------------- */
+
+  function currentCapabilities() {
+    if (!PRESETS || !state.config) return { supportsI2V: true, supportsCameraControl: true, maxImages: 2 };
+    return PRESETS.capabilityState(state.config.models, $('f-model').value, currentTier());
+  }
+
+  // Затемняет чипсы и слоты, которые выбранная модель не поддерживает.
+  function applyCapabilities() {
+    if (!PRESETS || !state.config) return;
+    var caps = currentCapabilities();
+    var off = [];
+    Array.prototype.forEach.call(document.querySelectorAll('[data-capability]'), function (node) {
+      var allowed = PRESETS.capabilityAllows(caps, node.dataset.capability, Number(node.dataset.minImages) || 0);
+      node.classList.toggle('is-unsupported', !allowed);
+      if (allowed) node.removeAttribute('aria-disabled');
+      else node.setAttribute('aria-disabled', 'true');
+      if (!allowed && node.classList.contains('ps-group')) off.push('движение камеры');
+      if (!allowed && node.id === 'slot-reference') off.push('фото-референс');
+    });
+    var hint = $('capability-hint');
+    hint.textContent = off.length ? 'Выбранная модель не поддерживает: ' + off.join(', ') + '. Эти настройки затемнены и не отправляются.' : '';
+    show(hint, off.length > 0);
+    renderFinalPrompt();
+  }
+
+  function sendableImages() {
+    if (!state.image || state.ps.mode !== 'image') return [];
+    var list = [state.image.dataUrl];
+    if (state.image2 && currentCapabilities().maxImages >= 2) list.push(state.image2.dataUrl);
+    return list;
   }
 
   function fillExample() {
@@ -420,7 +471,21 @@
     throw new Error('Не удалось уменьшить фото до допустимого размера.');
   }
 
+  var IMAGE_SLOTS = {
+    image: { input: 'f-image', preview: 'image-preview', img: 'image-preview-img', meta: 'image-preview-meta' },
+    image2: { input: 'f-image2', preview: 'image2-preview', img: 'image2-preview-img', meta: 'image2-preview-meta' },
+  };
+
   function onImageChange(event) {
+    loadSlotImage(event, 'image');
+  }
+
+  function onImage2Change(event) {
+    loadSlotImage(event, 'image2');
+  }
+
+  function loadSlotImage(event, key) {
+    var slot = IMAGE_SLOTS[key];
     var file = event.target.files && event.target.files[0];
     showError($('form-error'), '');
     if (!file) return;
@@ -437,15 +502,16 @@
     var maxBytes = (state.config && state.config.limits.imageMaxBytes) || 262144;
     loadImageElement(file)
       .then(function (img) {
-        state.image = compressImage(img, maxBytes);
-        $('image-preview-img').src = state.image.dataUrl;
-        $('image-preview-meta').textContent =
-          state.image.width + '×' + state.image.height + ' · ' + Math.round(state.image.bytes / 1024) + ' КБ (сжато для отправки)';
-        show($('image-preview'), true);
+        var picture = compressImage(img, maxBytes);
+        state[key] = picture;
+        $(slot.img).src = picture.dataUrl;
+        $(slot.meta).textContent =
+          picture.width + '×' + picture.height + ' · ' + Math.round(picture.bytes / 1024) + ' КБ (сжато для отправки)';
+        show($(slot.preview), true);
         markStale();
       })
       .catch(function (error) {
-        state.image = null;
+        state[key] = null;
         showError($('form-error'), error.message);
       })
       .finally(function () {
@@ -453,12 +519,21 @@
       });
   }
 
-  function removeImage() {
-    state.image = null;
-    $('image-preview-img').removeAttribute('src');
-    show($('image-preview'), false);
+  function removeSlotImage(key) {
+    var slot = IMAGE_SLOTS[key];
+    state[key] = null;
+    $(slot.img).removeAttribute('src');
+    show($(slot.preview), false);
     markStale();
-    $('f-image').focus();
+    $(slot.input).focus();
+  }
+
+  function removeImage() {
+    removeSlotImage('image');
+  }
+
+  function removeImage2() {
+    removeSlotImage('image2');
   }
 
   /* ---------------- Plan ---------------- */
@@ -466,6 +541,7 @@
   function requestPlan(event) {
     event.preventDefault();
     var brief = readBrief();
+    var chips = splitChips(brief);
     showError($('form-error'), '');
     if (!brief.product.trim() && !brief.description) {
       $('f-product').setAttribute('aria-invalid', 'true');
@@ -483,7 +559,7 @@
 
     api('/api/director/plan', {
       method: 'POST',
-      body: { brief: brief, tier: currentTier(), modelId: $('f-model').value, hasImage: Boolean(state.image) && state.ps.mode === 'image' },
+      body: { brief: brief, tier: currentTier(), modelId: $('f-model').value, hasImage: sendableImages().length > 0, imageCount: sendableImages().length },
     })
       .then(function (res) {
         if (!res.ok) {
@@ -498,6 +574,7 @@
         }
         state.plan = res.data.plan;
         state.selection = res.data.selection;
+        state.chips = chips;
         state.stale = false;
         renderPlan();
         var heading = $('plan-title');
@@ -642,7 +719,12 @@
 
   function jobRequestBody(extra) {
     var body = { brief: state.plan.brief, modelId: state.selection.model.id, tier: state.selection.model.paid ? 'paid' : 'demo' };
-    if (state.image && state.ps.mode === 'image') body.image = state.image.dataUrl;
+    var images = sendableImages();
+    if (images.length) body.images = images;
+    var chips = state.chips || {};
+    if (chips.cameraChip && state.selection.model.capabilities && state.selection.model.capabilities.supportsCameraControl) body.cameraChip = chips.cameraChip;
+    if (chips.styleChips && chips.styleChips.length) body.styleChips = chips.styleChips;
+    if (chips.lightChip) body.lightChip = chips.lightChip;
     Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
     return body;
   }
@@ -1039,7 +1121,12 @@
 
   function composedPrompt() {
     if (!PRESETS) return null;
-    return PRESETS.compose(state.ps.selected, { mode: state.ps.mode, text: $('f-description').value });
+    var selected = state.ps.selected;
+    // Затемнённые чипсы не попадают и в текст промта.
+    if (!currentCapabilities().supportsCameraControl && (selected.camera || []).length) {
+      selected = Object.assign({}, selected, { camera: [] });
+    }
+    return PRESETS.compose(selected, { mode: state.ps.mode, text: $('f-description').value });
   }
 
   function renderModes() {
@@ -1082,14 +1169,21 @@
             type: 'button',
             className: 'ps-chip' + (on ? ' is-active' : ''),
             'aria-pressed': on ? 'true' : 'false',
-            dataset: { group: group.id, chip: chip.id },
+            dataset: capabilityData({ group: group.id, chip: chip.id }, group.id),
             onclick: function () { toggleChip(group.id, chip.id); },
           }, [el('span', { text: chip.label }), badgeNode(chip.badge)]),
         );
       });
       var title = group.title + (group.multi ? ' · можно несколько' + (group.max ? ' (до ' + group.max + ')' : '') : '');
-      box.appendChild(el('div', { className: 'ps-group', dataset: { group: group.id } }, [el('h3', { className: 'ps-title', text: title }), chips]));
+      box.appendChild(el('div', { className: 'ps-group', dataset: capabilityData({ group: group.id }, group.id) }, [el('h3', { className: 'ps-title', text: title }), chips]));
     });
+    applyCapabilities();
+  }
+
+  function capabilityData(data, groupId) {
+    var capability = PRESETS.GROUP_CAPABILITY[groupId];
+    if (capability) data.capability = capability;
+    return data;
   }
 
   function toggleChip(groupId, chipId) {
@@ -1221,6 +1315,7 @@
     paidRadio.checked = true;
     renderModels();
     $('f-model').value = brand.profileId;
+    applyCapabilities();
     showError($('form-error'), '');
     markStale();
   }
@@ -1411,7 +1506,7 @@
     $('brief-form').addEventListener('input', function (event) {
       if (event.target.id === 'f-aspect') state.aspectTouched = true;
       if (event.target.name === 'tier') renderModels();
-      if (event.target.id !== 'f-image') markStale();
+      if (event.target.id !== 'f-image' && event.target.id !== 'f-image2') markStale();
     });
     $('brief-form').addEventListener('change', function (event) {
       if (event.target.name === 'tier') {
@@ -1424,10 +1519,13 @@
         if (platform) $('f-aspect').value = platform.aspect;
       }
       if (event.target.id === 'f-aspect' || event.target.id === 'f-platform' || event.target.name === 'duration') syncChipsFromForm();
+      if (event.target.id === 'f-model' || event.target.name === 'tier') applyCapabilities();
     });
     $('example-btn').addEventListener('click', fillExample);
     $('f-image').addEventListener('change', onImageChange);
     $('image-remove').addEventListener('click', removeImage);
+    $('f-image2').addEventListener('change', onImage2Change);
+    $('image2-remove').addEventListener('click', removeImage2);
     $('copy-prompt').addEventListener('click', copyPrompt);
     $('demo-render-btn').addEventListener('click', startDemo);
     $('quote-btn').addEventListener('click', requestQuote);

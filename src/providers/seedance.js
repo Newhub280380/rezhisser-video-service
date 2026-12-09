@@ -17,6 +17,14 @@ const TASK_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const RUNNING = new Set(['queued', 'running', 'pending', 'processing', 'submitted']);
 
+// Ark content items accept image roles first_frame / last_frame /
+// reference_image. The optional second photo (outfit / location) is sent as a
+// `reference_image` item next to the character photo.
+// Seedance has no motion/camera_control parameter: camera moves only travel in
+// the prompt text, so the UI dims camera chips for Seedance.
+const CAPABILITIES = Object.freeze({ supportsI2V: true, supportsCameraControl: false, maxImages: 2 });
+const IMAGE_ROLES = new Set(['first_frame', 'last_frame', 'reference_image']);
+
 function parseExtra(value) {
   if (!value) return {};
   let parsed = value;
@@ -48,6 +56,7 @@ function createSeedanceProvider({
   model,
   apiBaseUrl = 'https://ark.ap-southeast.bytepluses.com/api/v3',
   imageRole = 'first_frame',
+  referenceRole = 'reference_image',
   resolution = '720p',
   generateAudio = true,
   extraInput = '',
@@ -57,6 +66,8 @@ function createSeedanceProvider({
 }) {
   if (!apiKey) return null;
   if (!model || !MODEL_PATTERN.test(model)) throw new Error('SEEDANCE_MODEL must be set to the Seedance model/endpoint id.');
+  if (!IMAGE_ROLES.has(imageRole)) throw new Error('SEEDANCE_IMAGE_ROLE must be first_frame, last_frame or reference_image.');
+  if (!IMAGE_ROLES.has(referenceRole)) throw new Error('SEEDANCE_REFERENCE_ROLE must be first_frame, last_frame or reference_image.');
   const base = assertHttpsBase(apiBaseUrl, 'SEEDANCE_API_BASE_URL');
   const extra = parseExtra(extraInput);
   const authorization = ['Bearer', apiKey].join(' ');
@@ -81,6 +92,7 @@ function createSeedanceProvider({
     name: NAME,
     model,
     realVideoGeneration: true,
+    capabilities: CAPABILITIES,
     canAccept: () => active < maxConcurrent,
     acquire() {
       active += 1;
@@ -91,9 +103,10 @@ function createSeedanceProvider({
       };
     },
     activeCount: () => active,
-    buildRequest({ prompt, image, aspect, duration, resolution: requestResolution }) {
+    buildRequest({ prompt, image, image2, aspect, duration, resolution: requestResolution }) {
       const content = [{ type: 'text', text: prompt }];
       if (image) content.push({ type: 'image_url', image_url: { url: image }, role: imageRole });
+      if (image && image2) content.push({ type: 'image_url', image_url: { url: image2 }, role: referenceRole });
       return {
         ...extra,
         model,
@@ -136,4 +149,4 @@ function createSeedanceProvider({
   };
 }
 
-module.exports = { createSeedanceProvider, NAME };
+module.exports = { createSeedanceProvider, NAME, CAPABILITIES };

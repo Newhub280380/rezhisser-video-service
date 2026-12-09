@@ -16,6 +16,10 @@ const {
   buildProviderInput,
   estimateFor,
   validateImage,
+  validateImages,
+  imagesFingerprint,
+  normalizeChips,
+  MAX_IMAGES,
   publicProfile,
 } = require('./models.js');
 const { createAuth } = require('./auth.js');
@@ -146,6 +150,7 @@ function loadConfig(env = process.env, overrides = {}) {
       model: (env.SEEDANCE_MODEL || '').trim(),
       apiBaseUrl: env.SEEDANCE_API_BASE_URL || 'https://ark.ap-southeast.bytepluses.com/api/v3',
       imageRole: env.SEEDANCE_IMAGE_ROLE || 'first_frame',
+      referenceRole: env.SEEDANCE_REFERENCE_ROLE || 'reference_image',
       resolution: env.SEEDANCE_RESOLUTION || '720p',
       generateAudio: (env.SEEDANCE_GENERATE_AUDIO || 'true').trim().toLowerCase() !== 'false',
       extraInput: env.SEEDANCE_EXTRA_INPUT_JSON || '',
@@ -621,14 +626,24 @@ function createApp(options = {}) {
     return session;
   }
 
-  function planFromPayload(payload, hasImage) {
-    const plan = createPlan(payload.brief, { hasImage });
+  // Top-level `aspect` / `duration` are structured overrides of the brief.
+  function briefWithOverrides(payload) {
+    const brief = payload.brief;
+    if (!brief || typeof brief !== 'object' || Array.isArray(brief)) return brief;
+    const merged = { ...brief };
+    if (payload.aspect !== undefined) merged.aspect = payload.aspect;
+    if (payload.duration !== undefined) merged.duration = payload.duration;
+    return merged;
+  }
+
+  function planFromPayload(payload, hasImage, imageCount) {
+    const plan = createPlan(briefWithOverrides(payload), { hasImage });
     const tier = payload.tier === undefined ? 'demo' : payload.tier;
     const modelId = payload.modelId === undefined || payload.modelId === null ? 'auto' : payload.modelId;
     if (typeof modelId !== 'string' || modelId.length > 64) {
       throw new RoutingError('unknown_model', 'Такой модели нет в списке сервера.');
     }
-    const selection = selectProfile({ profiles, plan, tier, modelId, hasImage });
+    const selection = selectProfile({ profiles, plan, tier, modelId, hasImage, imageCount });
     return { plan, selection };
   }
 
@@ -649,7 +664,7 @@ function createApp(options = {}) {
       return true;
     }
     if (error instanceof RoutingError) {
-      const status = ['image_too_large', 'invalid_image', 'unknown_model', 'invalid_tier'].includes(error.code) ? 400 : 422;
+      const status = ['image_too_large', 'invalid_image', 'invalid_chip', 'unknown_model', 'invalid_tier'].includes(error.code) ? 400 : 422;
       const body = { error: error.code, message: error.message };
       if (error.details) body.details = error.details;
       sendJson(res, status, body);
@@ -678,7 +693,7 @@ function createApp(options = {}) {
     return payload;
   }
 
-  const uploadLimitBytes = Math.ceil(config.imageMaxBytes * 1.4) + 64 * 1024;
+  const uploadLimitBytes = Math.ceil(config.imageMaxBytes * 1.4) * MAX_IMAGES + 64 * 1024;
 
   function unconfiguredVideoResponse() {
     const report = integrationReport(config);
@@ -709,7 +724,7 @@ function createApp(options = {}) {
 
   // Everything after the body is read is synchronous up to provider.start(),
   // so concurrent requests cannot both pass the limit/idempotency checks.
-  function createPaidJob(req, res, payload, plan, selection, image) {
+  function createPaidJob(req, res, payload, plan, selection, images, chips) {
     const status = paidStatus();
     if (!status.available) {
       sendJson(res, 403, { error: 'paid_generation_locked', reasons: status.reasons });
@@ -752,7 +767,7 @@ function createApp(options = {}) {
     if (
       quote.profileId !== profile.id ||
       quote.briefHash !== plan.briefHash ||
-      quote.imageSha256 !== (image ? image.sha256 : null) ||
+      quote.imageSha256 !== imagesFingerprint(images) ||
       quote.clipDuration !== clipDuration
     ) {
       sendJson(res, 409, { error: 'quote_mismatch', message: 'Бриф или модель изменились после оценки.' });
@@ -772,7 +787,7 @@ function createApp(options = {}) {
       sendJson(res, 403, { error: limit.code, message: limit.message, spend: spend.status() });
       return;
     }
-    const input = buildProviderInput(profile, plan, { clipDuration, image });
+    const input = buildProviderInput(profile, plan, { clipDuration, images, ...chips });
     const job = jobs.create(plan.modelPrompt, provider, Date.now(), {
       paid: true,
       modelId: profile.id,
@@ -782,7 +797,9 @@ function createApp(options = {}) {
       estimatedCostUsd: quote.estimateUsd,
       brief: plan.brief,
       plan,
-      hasImage: Boolean(image),
+      hasImage: images.length > 0,
+      imageCount: images.length,
+      chips,
     });
     spend.reserve({ quote, idempotencyKey: payload.idempotencyKey, jobId: job.id });
     startJob(job, provider, { model: profile.parsedModel, input });
@@ -951,11 +968,14 @@ function createApp(options = {}) {
         try {
           const hasBrief = payload.brief !== undefined && payload.brief !== null;
           const hasRequest = typeof payload.request === 'string' && payload.request.trim();
-          if (!hasBrief && !hasRequest) planFromPayload(payload, payload.hasImage === true);
+          const imageCount = Number.isInteger(payload.imageCount) && payload.imageCount >= 0 && payload.imageCount <= MAX_IMAGES
+            ? payload.imageCount
+            : payload.hasImage === true ? 1 : 0;
+          if (!hasBrief && !hasRequest) planFromPayload(payload, imageCount > 0, imageCount);
           let plan = null;
           let selection = null;
           if (hasBrief) {
-            const planned = planFromPayload(payload, payload.hasImage === true);
+            const planned = planFromPayload(payload, imageCount > 0, imageCount);
             plan = planned.plan;
             selection = describeSelection(planned.selection);
           }
@@ -1008,8 +1028,9 @@ function createApp(options = {}) {
         const payload = await readJson(req, res, uploadLimitBytes);
         if (!payload) return;
         try {
-          const image = validateImage(payload.image, config.imageMaxBytes);
-          const { plan, selection } = planFromPayload({ ...payload, tier: 'paid' }, Boolean(image));
+          const images = validateImages(payload, config.imageMaxBytes);
+          normalizeChips(payload);
+          const { plan, selection } = planFromPayload({ ...payload, tier: 'paid' }, images.length > 0, images.length);
           if (!selection.profile.paid) {
             sendJson(res, 400, { error: 'not_a_paid_model', message: 'Демо-модели бесплатны, оценка не нужна.' });
             return;
@@ -1028,7 +1049,7 @@ function createApp(options = {}) {
             sessionId: session.id,
             profileId: selection.profile.id,
             briefHash: plan.briefHash,
-            imageSha256: image ? image.sha256 : null,
+            imageSha256: imagesFingerprint(images),
             estimateUsd,
             clipDuration: selection.clipDuration,
           });
@@ -1070,10 +1091,11 @@ function createApp(options = {}) {
             return;
           }
           try {
-            const image = validateImage(payload.image, config.imageMaxBytes);
-            const { plan, selection } = planFromPayload(payload, Boolean(image));
+            const images = validateImages(payload, config.imageMaxBytes);
+            const chips = normalizeChips(payload);
+            const { plan, selection } = planFromPayload(payload, images.length > 0, images.length);
             if (selection.profile.paid) {
-              createPaidJob(req, res, payload, plan, selection, image);
+              createPaidJob(req, res, payload, plan, selection, images, chips);
               return;
             }
             sendJson(res, 503, unconfiguredVideoResponse());
