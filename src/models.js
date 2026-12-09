@@ -357,6 +357,100 @@ function loadPaidProfiles({ profilesJson, legacyModel, legacyExtraInput, legacyE
   return profiles;
 }
 
+// Built-in paid profiles that call a provider API directly (not Replicate).
+// They are always listed so a manual choice can report which key is missing;
+// auto routing only considers the ones whose keys are configured.
+// `input` maps onto the adapter's buildRequest() arguments.
+const DIRECT_PROVIDERS = {
+  higgsfield: {
+    label: 'Higgsfield',
+    keys: [['HIGGSFIELD_API_KEY', 'apiKey']],
+    defaultModel: 'higgsfield',
+    durations: [5],
+    strengths: ['cinematic', 'dynamic'],
+    cameraControl: true,
+    image2: false,
+  },
+  kling: {
+    label: 'Kling',
+    keys: [['KLING_API_KEY', 'apiKey'], ['KLING_SECRET_KEY', 'secretKey']],
+    defaultModel: 'kling-v1-6',
+    durations: [5, 10],
+    strengths: ['people', 'cinematic'],
+    cameraControl: false,
+    image2: false,
+  },
+  minimax: {
+    label: 'MiniMax Hailuo',
+    keys: [['MINIMAX_API_KEY', 'apiKey']],
+    defaultModel: 'video-01',
+    durations: [6],
+    strengths: ['dynamic', 'people'],
+    cameraControl: false,
+    image2: false,
+  },
+  seedance: {
+    label: 'Seedance',
+    keys: [['SEEDANCE_API_KEY', 'apiKey'], ['SEEDANCE_MODEL', 'model']],
+    defaultModel: 'seedance',
+    durations: [5, 10],
+    strengths: ['cinematic', 'product'],
+    cameraControl: false,
+    image2: true,
+  },
+};
+
+function missingKeysFor(name, settings = {}) {
+  return DIRECT_PROVIDERS[name].keys.filter(([, field]) => !settings[field]).map(([envName]) => envName);
+}
+
+// `settings` is { higgsfield: { apiKey, model, estimatedCostUsd }, kling: {...}, ... }.
+function buildDirectProfiles(settings = {}) {
+  const profiles = [];
+  for (const [name, spec] of Object.entries(DIRECT_PROVIDERS)) {
+    const own = settings[name] || {};
+    const missingKeys = missingKeysFor(name, own);
+    const estimate = own.estimatedCostUsd === undefined || own.estimatedCostUsd === '' ? undefined : Number(own.estimatedCostUsd);
+    for (const kind of ['image-to-video', 'text-to-video']) {
+      const id = `${name}-${kind === 'image-to-video' ? 'i2v' : 't2v'}`;
+      const input = { prompt: 'prompt', aspectRatio: 'aspect', duration: 'duration' };
+      if (kind === 'image-to-video') {
+        input.image = 'image';
+        if (spec.image2) input.image2 = 'image2';
+      }
+      if (spec.cameraControl) input.cameraControl = 'cameraControl';
+      profiles.push(
+        Object.freeze({
+          id,
+          label: `${spec.label} · ${kind === 'image-to-video' ? 'фото → видео' : 'текст → видео'}`,
+          description: missingKeys.length
+            ? `Прямой API ${spec.label}. Не подключён: задайте ${missingKeys.join(', ')}.`
+            : `Прямой API ${spec.label}.`,
+          kind,
+          provider: name,
+          paid: true,
+          realVideo: true,
+          model: (typeof own.model === 'string' && own.model.trim()) || spec.defaultModel,
+          envKeys: spec.keys.map(([envName]) => envName),
+          missingKeys,
+          configured: missingKeys.length === 0,
+          input,
+          fixedInput: {},
+          capabilities: capabilitiesFor(kind, input),
+          aspectRatios: ASPECTS.slice(),
+          aspectRatioValues: null,
+          durations: spec.durations.slice(),
+          strengths: kind === 'image-to-video' ? [...spec.strengths, 'image-anchor'] : spec.strengths.slice(),
+          estimatedCostUsd: normalizeEstimate(id, estimate),
+          priceVerifiedAt: null,
+          priceSource: null,
+        }),
+      );
+    }
+  }
+  return profiles;
+}
+
 function clipDurationFor(profile, requested) {
   const fitting = profile.durations.filter((d) => d <= requested);
   return fitting.length > 0 ? fitting[fitting.length - 1] : profile.durations[0];
@@ -413,7 +507,8 @@ function selectProfile({ profiles, plan, tier = 'demo', modelId = 'auto', hasIma
   }
 
   if (tier !== 'demo' && tier !== 'paid') throw new RoutingError('invalid_tier', 'Неизвестный режим.');
-  const pool = profiles.filter((item) => item.paid === (tier === 'paid'));
+  // Direct providers without keys are listed but never auto-selected.
+  const pool = profiles.filter((item) => item.paid === (tier === 'paid') && item.configured !== false);
   if (pool.length === 0) {
     throw new RoutingError(
       'no_models_configured',
@@ -592,8 +687,9 @@ function publicProfile(profile) {
     kind: profile.kind,
     kindLabel: KINDS[profile.kind],
     provider: profile.provider,
-    providerModel: profile.paid ? profile.replicateModel : null,
+    providerModel: profile.paid ? profile.replicateModel || profile.model || null : null,
     paid: profile.paid,
+    configured: profile.configured !== false,
     realVideo: profile.realVideo,
     requiresImage: profile.kind === 'image-to-video',
     capabilities: { ...profile.capabilities },
@@ -614,6 +710,8 @@ module.exports = {
   RoutingError,
   loadPaidProfiles,
   normalizePaidProfile,
+  buildDirectProfiles,
+  DIRECT_PROVIDERS,
   selectProfile,
   buildProviderInput,
   estimateFor,
