@@ -21,6 +21,7 @@ const { LibraryError } = require('./library/index.js');
 const { AutomationError, publicRun } = require('./automation/runner.js');
 const { integrationReport } = require('./integrations.js');
 const { createFilmApi } = require('./film/api.js');
+const { validateImages, normalizeChips, chipSuffix, MAX_IMAGES } = require('./models.js');
 
 const RESET_TTL_MS = 60 * 60 * 1000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -72,7 +73,7 @@ function createProductionApi({
   now = Date.now,
   film = null,
 }) {
-  const { sendJson, readJson, readBody, requestOrigin, clientIp, createPlan, validateImage, BriefError, RoutingError } = helpers;
+  const { sendJson, readJson, readBody, requestOrigin, clientIp, createPlan, BriefError, RoutingError } = helpers;
 
   function profileOf(user) {
     return {
@@ -282,7 +283,7 @@ function createProductionApi({
   }
 
   async function createJob(req, res, user) {
-    const payload = await readJson(req, res, Math.ceil(config.imageMaxBytes * 1.4) + 64 * 1024);
+    const payload = await readJson(req, res, Math.ceil(config.imageMaxBytes * 1.4) * MAX_IMAGES + 64 * 1024);
     if (!payload) return;
     const forbidden = FORBIDDEN_JOB_FIELDS.find((field) => Object.prototype.hasOwnProperty.call(payload, field));
     if (forbidden) {
@@ -297,7 +298,10 @@ function createProductionApi({
       });
       return;
     }
-    const image = validateImage(payload.image, config.imageMaxBytes);
+    const images = validateImages(payload, config.imageMaxBytes);
+    const image = images[0] || null;
+    const reference = images[1] || null;
+    const chips = normalizeChips(payload);
     let item = null;
     if (payload.libraryItemId !== undefined && payload.libraryItemId !== null) {
       item = library.get(payload.libraryItemId);
@@ -324,6 +328,9 @@ function createProductionApi({
       sendJson(res, 400, { error: 'prompt_required', message: 'Нужен бриф, промт или шаблон из библиотеки.' });
       return;
     }
+    // Camera chips go into the text: Seedance has no camera_control parameter.
+    prompt = `${prompt}${chipSuffix(chips, false)}`;
+    if (reference) prompt += ' Keep the person from the first image; take the outfit and location from the reference image.';
     if (item && item.needsPhoto && !image) {
       sendJson(res, 422, { error: 'image_required', message: 'Этот шаблон работает с вашим фото — загрузите его.' });
       return;
@@ -378,7 +385,7 @@ function createProductionApi({
       // The ledger entry is informational; never strand a reserved slot.
       logger.error(`usage event for job ${job.id} failed: ${error.code || 'error'}`);
     }
-    pipeline.start(job, { prompt, image: image ? image.dataUrl : null, aspect, duration }, release);
+    pipeline.start(job, { prompt, image: image ? image.dataUrl : null, image2: reference ? reference.dataUrl : null, aspect, duration }, release);
     const fresh = await db.getUserById(user.id);
     sendJson(res, 201, { job: publicJob(job), subscription: billing.usageSummary(fresh) });
   }
@@ -570,7 +577,7 @@ function createProductionApi({
         products: billing.products,
         currencies: CURRENCIES,
         paymentProviders: billing.providers,
-        generation: { provider: seedance ? seedance.name : null, available: Boolean(seedance) },
+        generation: { provider: seedance ? seedance.name : null, available: Boolean(seedance), capabilities: seedance ? seedance.capabilities : null },
       });
       return true;
     }

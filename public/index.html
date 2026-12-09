@@ -66,20 +66,39 @@
 
           <fieldset id="ps-upload">
             <legend>Фото <span class="optional">JPG, PNG или WEBP</span></legend>
-            <div class="upload">
-              <label class="upload-drop" for="f-image">
-                <span class="upload-title">Добавить фото</span>
-                <span class="hint" id="f-image-hint">PNG, JPEG или WebP. С фото режиссёр выберет модель «фото → видео». Фото уменьшается в браузере перед отправкой.</span>
-              </label>
-              <input id="f-image" name="image" type="file" accept="image/png,image/jpeg,image/webp" class="visually-hidden" aria-describedby="f-image-hint">
-              <figure class="upload-preview" id="image-preview" hidden>
-                <img id="image-preview-img" alt="Загруженное фото">
-                <figcaption>
-                  <span id="image-preview-meta"></span>
-                  <button type="button" class="btn btn-link" id="image-remove">Убрать фото</button>
-                </figcaption>
-              </figure>
+            <div class="upload-slots">
+              <div class="upload" id="slot-character">
+                <h3 class="upload-slot-title">Персонаж <span class="required-mark">обязательно</span></h3>
+                <label class="upload-drop" for="f-image">
+                  <span class="upload-title">Добавить фото персонажа</span>
+                  <span class="hint" id="f-image-hint">PNG, JPEG или WebP. С фото режиссёр выберет модель «фото → видео». Фото уменьшается в браузере перед отправкой.</span>
+                </label>
+                <input id="f-image" name="image" type="file" accept="image/png,image/jpeg,image/webp" class="visually-hidden" aria-describedby="f-image-hint">
+                <figure class="upload-preview" id="image-preview" hidden>
+                  <img id="image-preview-img" alt="Загруженное фото персонажа">
+                  <figcaption>
+                    <span id="image-preview-meta"></span>
+                    <button type="button" class="btn btn-link" id="image-remove">Убрать фото</button>
+                  </figcaption>
+                </figure>
+              </div>
+              <div class="upload" id="slot-reference" data-capability="supportsI2V" data-min-images="2">
+                <h3 class="upload-slot-title">Референс (одежда / локация) <span class="optional">необязательно</span></h3>
+                <label class="upload-drop" for="f-image2">
+                  <span class="upload-title">Добавить референс</span>
+                  <span class="hint" id="f-image2-hint">Второе фото: во что переодеть или куда перенести персонажа. Работает только с моделями, которые принимают два фото.</span>
+                </label>
+                <input id="f-image2" name="image2" type="file" accept="image/png,image/jpeg,image/webp" class="visually-hidden" aria-describedby="f-image2-hint">
+                <figure class="upload-preview" id="image2-preview" hidden>
+                  <img id="image2-preview-img" alt="Загруженный референс">
+                  <figcaption>
+                    <span id="image2-preview-meta"></span>
+                    <button type="button" class="btn btn-link" id="image2-remove">Убрать референс</button>
+                  </figcaption>
+                </figure>
+              </div>
             </div>
+            <p class="hint" id="capability-hint" hidden></p>
           </fieldset>
 
           <fieldset class="ps">

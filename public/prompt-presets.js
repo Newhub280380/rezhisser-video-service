@@ -369,8 +369,47 @@
     });
   }
 
+  // Возможности выбранной модели (из /api/config → models[].capabilities).
+  // «Авто» — включено всё, что умеет хоть одна модель выбранного режима.
+  function capabilityState(serverModels, modelId, tier) {
+    var pool = (serverModels || []).filter(function (m) {
+      return m && m.capabilities && (modelId && modelId !== 'auto' ? m.id === modelId : tier === 'paid' ? m.paid : !m.paid);
+    });
+    return pool.reduce(function (acc, m) {
+      return {
+        supportsI2V: acc.supportsI2V || Boolean(m.capabilities.supportsI2V),
+        supportsCameraControl: acc.supportsCameraControl || Boolean(m.capabilities.supportsCameraControl),
+        maxImages: Math.max(acc.maxImages, Number(m.capabilities.maxImages) || 0),
+      };
+    }, { supportsI2V: false, supportsCameraControl: false, maxImages: 0 });
+  }
+
+  // Доступен ли элемент с data-capability / data-min-images при этих возможностях.
+  function capabilityAllows(caps, capability, minImages) {
+    if (capability && !caps[capability]) return false;
+    if (minImages && (caps.maxImages || 0) < minImages) return false;
+    return true;
+  }
+
+  // Какая группа чипсов зависит от какой возможности модели.
+  var GROUP_CAPABILITY = { camera: 'supportsCameraControl' };
+
+  // Чипсы отдельными полями для тела запроса.
+  function structuredChips(selected, caps) {
+    var camera = (selected.camera || [])[0] || null;
+    return {
+      cameraChip: camera && (!caps || caps.supportsCameraControl) ? camera : null,
+      styleChips: (selected.style || []).slice(0, 3),
+      lightChip: selected.light || null,
+    };
+  }
+
   var api = {
     BADGES: BADGES,
+    GROUP_CAPABILITY: GROUP_CAPABILITY,
+    capabilityState: capabilityState,
+    capabilityAllows: capabilityAllows,
+    structuredChips: structuredChips,
     MODES: MODES,
     GROUPS: GROUPS,
     MODELS: MODELS,
