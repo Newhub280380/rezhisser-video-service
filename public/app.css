@@ -431,3 +431,25 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   white-space: pre-wrap; word-break: break-word; margin: 0.4rem 0; padding: 0.8rem;
   border-radius: var(--radius-sm); background: var(--screen); color: var(--screen-ink); font: 0.82rem/1.5 var(--mono);
 }
+
+/* ---------- Предпросмотр шаблона (модалка по наведению) ---------- */
+.tp-modal {
+  position: fixed; z-index: 50; width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto;
+  padding: 1rem; border-radius: var(--radius); border: 1px solid var(--screen-line);
+  background: var(--screen); color: var(--screen-ink); box-shadow: 0 24px 48px -20px rgba(0, 0, 0, 0.6);
+  opacity: 0; transform: translateY(6px) scale(0.98); transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.tp-modal[hidden] { display: none; }
+.tp-modal.is-open { opacity: 1; transform: none; }
+.tp-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.tp-title { margin: 0; font: 600 1.05rem/1.3 var(--sans); color: var(--screen-ink); }
+.tp-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; list-style: none; margin: 0.6rem 0 0; padding: 0; }
+.tp-tag { font: 500 0.75rem/1 var(--sans); padding: 0.3rem 0.55rem; border-radius: 999px; background: var(--screen-2); border: 1px solid var(--screen-line); color: var(--screen-ink-2); }
+.tp-label { margin: 0.8rem 0 0.3rem; font: 600 0.7rem/1.2 var(--sans); text-transform: uppercase; letter-spacing: 0.06em; color: var(--screen-ink-2); }
+.tp-prompt { margin: 0; padding: 0.6rem; border-radius: var(--radius-sm); background: var(--screen-2); white-space: pre-wrap; word-break: break-word; font: 0.78rem/1.5 var(--mono); color: var(--screen-ink); }
+.tp-timeline { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.35rem; font-size: 0.82rem; }
+.tp-timeline li { display: grid; grid-template-columns: 4.2rem 1fr; gap: 0.5rem; }
+.tp-time { font: 600 0.75rem/1.5 var(--mono); color: var(--gold); }
+.tp-select { margin-top: 0.9rem; width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; }
+.tp-select:hover { background: var(--accent-ink); border-color: var(--accent-ink); }
+@media (prefers-reduced-motion: reduce) { .tp-modal { transition: none; transform: none; } }

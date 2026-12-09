@@ -325,5 +325,20 @@
       </div>
     </form>
   </dialog>
+
+  <div class="tp-modal" id="template-preview-modal" role="dialog" aria-modal="false" aria-labelledby="tp-title" hidden>
+    <div class="tp-head">
+      <h3 class="tp-title" id="tp-title"></h3>
+      <span id="tp-badge"></span>
+    </div>
+    <ul class="tp-tags" id="tp-tags" aria-label="Теги шаблона"></ul>
+    <p class="tp-label">Итоговый промт</p>
+    <pre class="tp-prompt" id="tp-prompt"></pre>
+    <div id="tp-timeline-wrap">
+      <p class="tp-label">Шаги сцены</p>
+      <ol class="tp-timeline" id="tp-timeline"></ol>
+    </div>
+    <button type="button" class="btn btn-primary tp-select" id="tp-select">Выбрать</button>
+  </div>
 </body>
 </html>
