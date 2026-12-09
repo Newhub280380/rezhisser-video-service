@@ -12,6 +12,7 @@ const {
   DEMO_PROFILES,
   RoutingError,
   loadPaidProfiles,
+  buildDirectProfiles,
   selectProfile,
   buildProviderInput,
   estimateFor,
@@ -32,6 +33,10 @@ const { loadProducts } = require('./billing/plans.js');
 const { createYooKassaClient } = require('./billing/yookassa.js');
 const { createStripeClient } = require('./billing/stripe.js');
 const { createSeedanceProvider } = require('./providers/seedance.js');
+const { createHiggsfieldProvider } = require('./providers/higgsfield.js');
+const { createKlingProvider } = require('./providers/kling.js');
+const { createMinimaxProvider } = require('./providers/minimax.js');
+const { createDirectJobRunner } = require('./providers/direct-runner.js');
 const { createS3Storage } = require('./storage/s3.js');
 const { createLibrary } = require('./library/index.js');
 const { createMailer } = require('./mailer.js');
@@ -243,6 +248,28 @@ function loadConfig(env = process.env, overrides = {}) {
     film: filmConfig(env),
     // Optional explicit public origin of this service (e.g. https://x.onrender.com).
     publicOrigin: env.PUBLIC_ORIGIN || '',
+    // Direct video APIs for /api/jobs (besides Replicate). A provider is
+    // enabled as soon as its keys are set; prices are operator estimates.
+    higgsfield: {
+      apiKey: env.HIGGSFIELD_API_KEY || '',
+      model: (env.HIGGSFIELD_MODEL || '').trim(),
+      apiBaseUrl: env.HIGGSFIELD_API_BASE_URL || 'https://api.higgsfield.ai/v1',
+      estimatedCostUsd: env.HIGGSFIELD_ESTIMATED_COST_USD || '',
+    },
+    kling: {
+      apiKey: env.KLING_API_KEY || '',
+      secretKey: env.KLING_SECRET_KEY || '',
+      model: (env.KLING_MODEL || 'kling-v1-6').trim(),
+      apiBaseUrl: env.KLING_API_BASE_URL || 'https://api.klingai.com/v1',
+      estimatedCostUsd: env.KLING_ESTIMATED_COST_USD || '',
+    },
+    minimax: {
+      apiKey: env.MINIMAX_API_KEY || '',
+      model: (env.MINIMAX_MODEL || 'video-01').trim(),
+      apiBaseUrl: env.MINIMAX_API_BASE_URL || 'https://api.minimaxi.chat/v1',
+      estimatedCostUsd: env.MINIMAX_ESTIMATED_COST_USD || '',
+    },
+    seedanceEstimatedCostUsd: env.SEEDANCE_ESTIMATED_COST_USD || '',
     replicate: {
       apiToken: env.REPLICATE_API_TOKEN || '',
       model: (env.REPLICATE_MODEL || '').trim(),
@@ -431,7 +458,32 @@ function createProviders(config) {
       legacyEstimatedCostUsd: config.replicate.estimatedCostUsd,
     });
   }
-  return { providers, paidProfiles };
+  const seedanceSettings = { ...config.seedance, estimatedCostUsd: config.seedanceEstimatedCostUsd };
+  const directProfiles = buildDirectProfiles({
+    higgsfield: config.higgsfield,
+    kling: config.kling,
+    minimax: config.minimax,
+    seedance: seedanceSettings,
+  });
+  // Runners are only constructed (and can only make network calls) for
+  // providers whose keys are configured.
+  const runnerOptions = {
+    pollIntervalMs: config.seedance.pollIntervalMs,
+    maxWaitMs: config.seedance.maxWaitMs,
+    logger: config.logger || console,
+  };
+  const fetchImpl = config.fetchImpl || globalThis.fetch;
+  const adapters = {
+    higgsfield: () => createHiggsfieldProvider({ ...config.higgsfield, fetchImpl }),
+    kling: () => createKlingProvider({ ...config.kling, fetchImpl }),
+    minimax: () => createMinimaxProvider({ ...config.minimax, fetchImpl }),
+    seedance: () => createSeedanceProvider({ ...config.seedance, fetchImpl }),
+  };
+  for (const name of Object.keys(adapters)) {
+    if (!directProfiles.some((profile) => profile.provider === name && profile.configured)) continue;
+    providers.set(name, createDirectJobRunner(adapters[name](), runnerOptions));
+  }
+  return { providers, paidProfiles, directProfiles };
 }
 
 function requestOrigin(req, config) {
@@ -450,7 +502,7 @@ function isLocalSimulationJob(job) {
 }
 
 const PAID_WARNINGS = [
-  'Сумма — оценка оператора сервиса. Фактическое списание определяет провайдер (Replicate).',
+  'Сумма — оценка оператора сервиса. Фактическое списание определяет провайдер (Replicate или прямой API).',
   'Таймаут, отмена или ошибка могут НЕ вернуть деньги: провайдер может списать оплату за начатую генерацию.',
   'Оценка учитывается в дневном бюджете сразу при запуске, даже если генерация потом завершится ошибкой.',
 ];
@@ -541,9 +593,11 @@ function createApp(options = {}) {
     windowMs: config.rateLimitWindowMs,
   });
   validateAdvisorSetting(config.directorAdvisor);
-  const { providers, paidProfiles } = createProviders(config);
+  const { providers, paidProfiles, directProfiles } = createProviders(config);
   const defaultProvider = providers.get(config.videoProvider);
-  const profiles = [...DEMO_PROFILES, ...paidProfiles];
+  const profiles = [...DEMO_PROFILES, ...paidProfiles, ...directProfiles];
+  // Paid profiles that can actually run (Replicate + direct APIs with keys).
+  const runnableProfiles = [...paidProfiles, ...directProfiles.filter((profile) => profile.configured)];
   const jobs = createJobStore(config.dataDir, (name) => providers.get(name));
   const auth = createAuth({ accessKey: config.betaAccessKey, sessionTtlMs: config.sessionTtlMs });
   const spend = createSpendGuard({
@@ -589,8 +643,13 @@ function createApp(options = {}) {
   // Paid generation is available only when every safeguard is configured.
   function paidStatus() {
     const reasons = [];
-    if (!providers.has('replicate')) {
-      reasons.push({ code: 'provider_not_configured', message: 'Платный провайдер не подключён. Задайте VIDEO_PROVIDER=replicate и REPLICATE_API_TOKEN.' });
+    const anyProvider = providers.has('replicate') || runnableProfiles.length > 0;
+    if (!anyProvider) {
+      reasons.push({
+        code: 'provider_not_configured',
+        message:
+          'Платный провайдер не подключён. Задайте VIDEO_PROVIDER=replicate и REPLICATE_API_TOKEN либо ключ прямого API (HIGGSFIELD_API_KEY, KLING_API_KEY + KLING_SECRET_KEY, MINIMAX_API_KEY, SEEDANCE_API_KEY + SEEDANCE_MODEL).',
+      });
     }
     if (!config.paidGenerationEnabled) {
       reasons.push({ code: 'paid_generation_disabled', message: 'Платная генерация выключена (PAID_GENERATION_ENABLED).' });
@@ -601,7 +660,7 @@ function createApp(options = {}) {
     if (!spend.limitsConfigured()) {
       reasons.push({ code: 'spend_limits_not_configured', message: 'Не задан дневной бюджет (PAID_DAILY_BUDGET_USD).' });
     }
-    if (providers.has('replicate') && !paidProfiles.some((profile) => profile.estimatedCostUsd !== null)) {
+    if (anyProvider && !runnableProfiles.some((profile) => profile.estimatedCostUsd !== null)) {
       reasons.push({ code: 'price_not_configured', message: 'Ни для одной платной модели не задана оценка стоимости.' });
     }
     return { available: reasons.length === 0, reasons };
@@ -706,6 +765,18 @@ function createApp(options = {}) {
       missing: [...report.replicate.missing, ...report.seedance.missing],
       ...(paid.available ? {} : { reasons: paid.reasons }),
     };
+  }
+
+  // A paid direct-API profile was chosen but its keys are not set: say exactly
+  // which variable is missing instead of a generic "not configured".
+  function sendMissingKey(res, profile) {
+    if (!profile.paid || profile.configured !== false) return false;
+    sendJson(res, 503, {
+      error: `API key not configured: ${profile.missingKeys.join(', ')}`,
+      message: `Ключ провайдера не задан на сервере: ${profile.missingKeys.join(', ')}.`,
+      missing: profile.missingKeys.slice(),
+    });
+    return true;
   }
 
   function startJob(job, provider, spec) {
@@ -891,7 +962,8 @@ function createApp(options = {}) {
             },
           },
           options: briefOptions(),
-          models: profiles.map(publicProfile),
+          // Direct providers without keys stay hidden from the picker.
+          models: profiles.filter((profile) => profile.configured !== false).map(publicProfile),
           paid: paidStatus(),
           auth: { configured: auth.configured, authenticated: Boolean(session) },
           limits: {
@@ -1031,6 +1103,7 @@ function createApp(options = {}) {
           const images = validateImages(payload, config.imageMaxBytes);
           normalizeChips(payload);
           const { plan, selection } = planFromPayload({ ...payload, tier: 'paid' }, images.length > 0, images.length);
+          if (sendMissingKey(res, selection.profile)) return;
           if (!selection.profile.paid) {
             sendJson(res, 400, { error: 'not_a_paid_model', message: 'Демо-модели бесплатны, оценка не нужна.' });
             return;
@@ -1094,6 +1167,7 @@ function createApp(options = {}) {
             const images = validateImages(payload, config.imageMaxBytes);
             const chips = normalizeChips(payload);
             const { plan, selection } = planFromPayload(payload, images.length > 0, images.length);
+            if (sendMissingKey(res, selection.profile)) return;
             if (selection.profile.paid) {
               createPaidJob(req, res, payload, plan, selection, images, chips);
               return;
