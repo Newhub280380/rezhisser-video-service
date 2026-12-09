@@ -55,8 +55,8 @@ Mobile: [plan](docs/screenshots/mobile-2-plan.jpg) · Beta login: [dialog](docs/
 
 ## Local setup
 
-Requires **Node.js 22+** (the test runner uses glob patterns, Node 21+; CI
-runs 22 and 24).
+Requires **Node.js 22.20+** (bundles OpenSSL 3.5, so outgoing HTTPS can use the
+post-quantum hybrid key exchange X25519MLKEM768; CI runs the latest 22.x and 24).
 
 ```bash
 npm ci             # install dependencies (only `pg` is required)
