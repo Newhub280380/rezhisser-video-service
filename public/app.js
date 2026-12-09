@@ -1156,9 +1156,11 @@
       box.appendChild(
         el('button', {
           type: 'button',
-          className: 'ps-template',
+          className: 'ps-template template-card',
           dataset: { template: tpl.id },
-          onclick: function () { applyTemplate(tpl); },
+          onclick: function () { hidePreview(true); applyTemplate(tpl); },
+          onmouseenter: function (event) { schedulePreview(tpl, event.currentTarget); },
+          onmouseleave: scheduleHidePreview,
         }, [
           el('span', { className: 'ps-template-head' }, [el('strong', { text: tpl.title }), badgeNode(tpl.badge)]),
           el('span', { className: 'ps-template-preview', text: tpl.preview }),
@@ -1242,6 +1244,151 @@
     }
   }
 
+  /* ---------------- Предпросмотр шаблона (модалка по наведению) ---------------- */
+
+  var PREVIEW_SHOW_MS = 400;
+  var PREVIEW_HIDE_MS = 200;
+  var PREVIEW_GAP = 12;
+  var preview = { tpl: null, card: null, showTimer: null, hideTimer: null };
+
+  // «0–2 с: ...» → шаги сцены; текст до первой метки — описание кадра.
+  function splitTimeline(body) {
+    var parts = String(body || '').split(/(\d+(?:[.,]\d+)?–\d+(?:[.,]\d+)?\s*с:)/);
+    var steps = [];
+    for (var i = 1; i < parts.length; i += 2) {
+      steps.push({ time: parts[i].replace(/:$/, ''), text: (parts[i + 1] || '').trim() });
+    }
+    return { intro: parts[0].trim(), steps: steps };
+  }
+
+  function templateTags(tpl) {
+    var tags = [];
+    var all = [['scenario', tpl.scenario]].concat(Object.keys(tpl.chips).map(function (g) { return [g, tpl.chips[g]]; }));
+    all.forEach(function (pair) {
+      var group = PRESETS.findGroup(pair[0]);
+      if (!group) return;
+      [].concat(pair[1]).forEach(function (id) {
+        var chip = group.chips.find(function (c) { return c.id === id; });
+        if (chip) tags.push(chip.label);
+      });
+    });
+    return tags;
+  }
+
+  function templateComposite(tpl) {
+    var selected = { scenario: tpl.scenario };
+    Object.keys(tpl.chips).forEach(function (g) {
+      var v = tpl.chips[g];
+      selected[g] = Array.isArray(v) ? v.slice() : v;
+    });
+    return PRESETS.compose(selected, { mode: state.ps.mode, text: tpl.body }).full;
+  }
+
+  function fillPreview(tpl) {
+    $('tp-title').textContent = tpl.title;
+    var badge = $('tp-badge');
+    clear(badge);
+    var b = badgeNode(tpl.badge);
+    if (b) badge.appendChild(b);
+    var tags = $('tp-tags');
+    clear(tags);
+    templateTags(tpl).forEach(function (label) { tags.appendChild(el('li', { className: 'tp-tag', text: label })); });
+    $('tp-prompt').textContent = templateComposite(tpl);
+    var timeline = splitTimeline(tpl.body);
+    var list = $('tp-timeline');
+    clear(list);
+    timeline.steps.forEach(function (step) {
+      list.appendChild(el('li', null, [el('span', { className: 'tp-time', text: step.time }), el('span', { text: step.text })]));
+    });
+    show($('tp-timeline-wrap'), timeline.steps.length > 0);
+  }
+
+  // Справа от карточки, иначе слева; если нет места ни там, ни там — по центру экрана.
+  function positionPreview(card) {
+    var modal = $('template-preview-modal');
+    var rect = card.getBoundingClientRect();
+    var vw = document.documentElement.clientWidth;
+    var vh = document.documentElement.clientHeight;
+    var w = modal.offsetWidth;
+    var h = modal.offsetHeight;
+    var left;
+    var top;
+    var centered = false;
+    if (rect.right + PREVIEW_GAP + w <= vw - 8) left = rect.right + PREVIEW_GAP;
+    else if (rect.left - PREVIEW_GAP - w >= 8) left = rect.left - PREVIEW_GAP - w;
+    else centered = true;
+    if (centered) {
+      left = Math.max(8, (vw - w) / 2);
+      top = Math.max(8, (vh - h) / 2);
+    } else {
+      top = Math.min(Math.max(8, rect.top), Math.max(8, vh - h - 8));
+    }
+    modal.classList.toggle('is-centered', centered);
+    modal.style.left = Math.round(left) + 'px';
+    modal.style.top = Math.round(top) + 'px';
+  }
+
+  function schedulePreview(tpl, card) {
+    clearTimeout(preview.hideTimer);
+    clearTimeout(preview.showTimer);
+    if (preview.tpl === tpl && !$('template-preview-modal').hidden) return;
+    preview.showTimer = setTimeout(function () { openPreview(tpl, card); }, PREVIEW_SHOW_MS);
+  }
+
+  function openPreview(tpl, card) {
+    var modal = $('template-preview-modal');
+    preview.tpl = tpl;
+    preview.card = card;
+    fillPreview(tpl);
+    modal.classList.remove('is-open');
+    show(modal, true);
+    positionPreview(card);
+    // Следующий кадр — чтобы сработал CSS-переход появления.
+    window.requestAnimationFrame(function () { modal.classList.add('is-open'); });
+  }
+
+  function scheduleHidePreview() {
+    clearTimeout(preview.showTimer);
+    clearTimeout(preview.hideTimer);
+    preview.hideTimer = setTimeout(function () { hidePreview(true); }, PREVIEW_HIDE_MS);
+  }
+
+  function hidePreview() {
+    clearTimeout(preview.showTimer);
+    clearTimeout(preview.hideTimer);
+    var modal = $('template-preview-modal');
+    modal.classList.remove('is-open');
+    show(modal, false);
+    preview.tpl = null;
+    preview.card = null;
+  }
+
+  function initTemplatePreview() {
+    var modal = $('template-preview-modal');
+    // Мышь перешла с карточки на модалку — не закрываем.
+    modal.addEventListener('mouseenter', function () { clearTimeout(preview.hideTimer); });
+    modal.addEventListener('mouseleave', scheduleHidePreview);
+    $('tp-select').addEventListener('click', function () {
+      var tpl = preview.tpl;
+      hidePreview();
+      if (tpl) applyTemplate(tpl);
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !modal.hidden) hidePreview();
+    });
+    document.addEventListener('mousedown', function (event) {
+      if (modal.hidden) return;
+      if (modal.contains(event.target)) return;
+      if (preview.card && preview.card.contains(event.target)) return;
+      hidePreview();
+    });
+    // capture: ловим и прокрутку внутренних панелей (бриф скроллится отдельно), не только окна.
+    document.addEventListener('scroll', function (event) {
+      if (!modal.hidden && !modal.contains(event.target)) hidePreview();
+    }, { capture: true, passive: true });
+    window.addEventListener('resize', function () { if (!modal.hidden) hidePreview(); });
+  }
+
   function initPromptStudio() {
     if (!PRESETS) {
       show($('ps-studio'), false);
@@ -1254,6 +1401,7 @@
     renderFinalPrompt();
     $('f-description').addEventListener('input', renderFinalPrompt);
     $('ps-copy').addEventListener('click', copyFinalPrompt);
+    initTemplatePreview();
   }
 
   /* ---------------- Wiring ---------------- */
